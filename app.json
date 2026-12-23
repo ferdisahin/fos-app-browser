@@ -1,0 +1,16 @@
+{
+  "id": "browser",
+  "version": "1.0.0",
+  "format": 1,
+  "name": {"tr": "Tarayıcı", "en": "Browser", "de": "Browser", "zh": "浏览器"},
+  "summary": {
+    "tr": "Kumandayla rahatça gezilen web tarayıcısı. Videolar tek tuşla tam ekran olur, açılan reklam pencereleri engellenir.",
+    "en": "A web browser made for the remote control. Videos fill the screen with one key, and pop-up windows stay closed.",
+    "de": "Ein Webbrowser für die Fernbedienung. Videos füllen mit einer Taste den Bildschirm, Werbefenster bleiben zu.",
+    "zh": "为遥控器设计的网页浏览器。一键全屏播放视频，并拦截弹出窗口。"
+  },
+  "notice": "WPE WebKit",
+  "icon": "globe",
+  "colors": ["#2f7de0", "#173f8f"],
+  "abilities": ["screen"]
+}
