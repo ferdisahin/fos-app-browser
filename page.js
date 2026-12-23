@@ -49,6 +49,38 @@ var fos = (() => {
     document.addEventListener('DOMContentLoaded', explore);
     window.addEventListener('load', explore);
 
+    /*
+     * One endless animation anywhere in a page, even far below the screen, has the whole screen drawn again sixty times
+     * a second. Those that nobody can see stand still until they come near.
+     */
+    const resting = new Set();
+    const rest = () => {
+        const near = (animation) => {
+            const target = animation.effect && animation.effect.target;
+            if (!target || !target.isConnected) return false;
+            const rect = target.getBoundingClientRect();
+            return rect.width > 0 && rect.bottom > -200 && rect.top < innerHeight + 200 && rect.right > -200 && rect.left < innerWidth + 200;
+        };
+        for (const animation of resting) {
+            if (animation.playState !== 'paused') resting.delete(animation);
+            else if (near(animation)) {
+                resting.delete(animation);
+                animation.play();
+            }
+        }
+        for (const root of roots) for (const animation of root.getAnimations()) {
+            if (animation.playState !== 'running' || !animation.effect || animation.effect.getTiming().iterations !== Infinity || near(animation)) continue;
+            animation.pause();
+            resting.add(animation);
+        }
+    };
+    setInterval(rest, 1500);
+    let rest_soon = 0;
+    document.addEventListener('scroll', () => {
+        if (!resting.size || rest_soon) return;
+        rest_soon = setTimeout(() => { rest_soon = 0; rest(); }, 120);
+    }, { capture: true, passive: true });
+
     const frameOf = (source) => all('iframe, frame, object, embed').find((frame) => frame.contentWindow === source);
 
     /* Moving from link to link */
@@ -63,36 +95,34 @@ var fos = (() => {
         return { left, top: upper, right, bottom: lower, x: (left + right) / 2, y: (upper + lower) / 2 };
     };
     const large = (rect) => rect.width * rect.height > innerWidth * innerHeight * 0.92;
-    /* What a click at this place reaches, up to the outermost part that reacts to it. */
-    const clickable = (element) => {
-        let found = null;
-        for (let node = element, depth = 0; node && node !== document.body && node !== document.documentElement && depth < 14; node = parentOf(node), ++depth) {
-            if (node.matches(usual) && !node.disabled) return node;
-            if (getComputedStyle(node).cursor === 'pointer') found = node;
-            else if (found) return found;
-        }
-        return found;
-    };
-    const targets = () => {
-        const found = new Set(), looked = new Map();
-        for (let y = 10; y < innerHeight; y += 26) {
-            for (let x = 10; x < innerWidth; x += 30) {
-                const element = at(x, y);
-                if (!element) continue;
-                if (!looked.has(element)) looked.set(element, clickable(element));
-                if (looked.get(element)) found.add(looked.get(element));
-            }
-        }
-        for (const element of all(usual)) {
-            if (found.has(element) || element.disabled) continue;
+    /* Parts that only show by the shape of the pointer that they react to a click. Looking for them takes a while, so the answer is kept for a moment. */
+    let pointed = [], pointed_at = -Infinity;
+    const pointers = () => {
+        const start = performance.now();
+        if (start - pointed_at < 1500) return pointed;
+        pointed = [];
+        for (const element of all('div, span, li, img, svg, label, td, p, h1, h2, h3, h4, [style*=cursor]')) {
             const rect = element.getBoundingClientRect();
-            if (!visible(rect)) continue;
-            const place = inside(rect), hit = at(place.x, place.y);
-            if (hit && (holds(element, hit) || holds(hit, element))) found.add(element);
+            if (!visible(rect) || getComputedStyle(element).cursor !== 'pointer') continue;
+            const outer = parentOf(element);
+            /* The outermost part stands for all in it, and a link or a button for what it holds. */
+            if (!(outer && getComputedStyle(outer).cursor === 'pointer') && !element.closest(usual)) pointed.push(element);
+            if (performance.now() - start > 60) break; /* A page of many thousand parts must not hold up the key. */
         }
-        return [...found].map((element) => ({ element, rect: element.getBoundingClientRect() }))
-            .filter((item) => visible(item.rect) && (!top || !large(item.rect)))
-            .map((item) => ({ element: item.element, place: inside(item.rect) }));
+        pointed_at = performance.now();
+        return pointed;
+    };
+    /* What the focus can go to. Whether something lies over it is asked later, and only for the few that are near: that is slow. */
+    const targets = () => [...new Set([...all(usual), ...pointers()])].filter((element) => !element.disabled)
+        .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+        .filter((item) => visible(item.rect) && (!top || !large(item.rect)))
+        .map((item) => ({ element: item.element, place: inside(item.rect) }));
+    const reachable = ({ element, place }) => {
+        for (const [x, y] of [[0.5, 0.5], [0.15, 0.5], [0.5, 0.85]]) {
+            const hit = at(place.left + (place.right - place.left) * x, place.top + (place.bottom - place.top) * y);
+            if (hit && (holds(element, hit) || holds(hit, element))) return true;
+        }
+        return false;
     };
     /* The frame around the focus is an element in the top layer, because pages cut off or cover what is drawn around a part of them. */
     let halo = null;
@@ -148,10 +178,25 @@ var fos = (() => {
                 return;
             }
         }
+        /* On a page with a large film the first key goes to the film. */
+        if (top && !current && !skip) {
+            const film = all('video, [class*=video-player], [class*=player][id*=player]').map((element) => ({ element, rect: element.getBoundingClientRect() }))
+                .find(({ element, rect }) => {
+                    if (!visible(rect) || large(rect)) return false;
+                    const place = inside(rect), seen = (place.right - place.left) * (place.bottom - place.top);
+                    return seen > innerWidth * innerHeight * 0.15 && seen > rect.width * rect.height * 0.7 && reachable({ element, place });
+                });
+            if (film) {
+                const place = inside(film.rect);
+                ring(film.element);
+                tell('target', `${Math.round(place.x)} ${Math.round(place.y)}`);
+                return;
+            }
+        }
         const own = current && current.isConnected ? current.getBoundingClientRect() : null;
         const held = own && visible(own) && x >= own.left - 2 && x <= own.right + 2 && y >= own.top - 2 && y <= own.bottom + 2;
         const from = skip ? inside(skip.getBoundingClientRect()) : held ? inside(own) : { left: x, right: x, top: y, bottom: y, x, y };
-        let best = null, score = Infinity;
+        const found = [];
         for (const { element, place } of targets()) {
             if (element === skip || (held && (element === current || holds(element, current)))) continue;
             const ahead = direction === 'right' ? place.left - from.right : direction === 'left' ? from.left - place.right : direction === 'down' ? place.top - from.bottom : from.top - place.bottom;
@@ -162,8 +207,10 @@ var fos = (() => {
             const side = vertical ? Math.abs(place.x - from.x) : Math.abs(place.y - from.y);
             if (!vertical && gap > 90) continue;
             const value = Math.max(ahead, 0) + gap * 2.5 + side * 0.25;
-            if (value < score) { score = value; best = { element, place, ahead }; }
+            found.push({ element, place, ahead, value });
         }
+        found.sort((a, b) => a.value - b.value);
+        const best = found.slice(0, 24).find(reachable);
         const amount = (vertical ? innerHeight : innerWidth) * 0.55 * (forward ? 1 : -1);
         const roller = scroller(x, y, vertical, amount);
         /* A far target is reached by scrolling first, so that nothing between is passed over. */

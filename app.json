@@ -1,6 +1,6 @@
 {
   "id": "browser",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "format": 1,
   "name": {"tr": "Tarayıcı", "en": "Browser", "de": "Browser", "zh": "浏览器"},
   "summary": {

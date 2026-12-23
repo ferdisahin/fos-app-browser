@@ -45,6 +45,11 @@ static struct {
     bool page_full, block_ads, small;
     double scale;
     double x, y;
+    char moves[2]; /* Keys that wait until the page has done the last one. */
+    int waiting;
+    bool moving, busy;
+    guint busy_timer;
+    gint64 light_at;
 } app;
 
 /* Packets */
@@ -204,6 +209,51 @@ G_GNUC_PRINTF(1, 2) static void script(const char *format, ...) {
     g_free(text);
 }
 
+/*
+ * A page that is busy answers late. Its keys must not pile up and all run at once afterwards, so at most two wait,
+ * and FOS hears that the page is busy.
+ */
+static void move(char direction);
+
+static gboolean move_late(gpointer data) {
+    (void)data;
+    app.busy_timer = 0;
+    app.busy = true;
+    tell("busy", "1");
+    return G_SOURCE_REMOVE;
+}
+
+static void move_end(void) {
+    app.moving = false;
+    if (app.busy_timer) g_source_remove(app.busy_timer);
+    app.busy_timer = 0;
+    if (app.busy) tell("busy", "0");
+    app.busy = false;
+}
+
+static void move_done(GObject *object, GAsyncResult *result, gpointer data) {
+    script_done(object, result, data);
+    move_end();
+    if (!app.waiting) return;
+    char next = app.moves[0];
+    app.moves[0] = app.moves[1];
+    --app.waiting;
+    move(next);
+}
+
+static void move(char direction) {
+    if (app.moving) {
+        if (app.waiting == (int)G_N_ELEMENTS(app.moves)) --app.waiting;
+        app.moves[app.waiting++] = direction;
+        return;
+    }
+    app.moving = true;
+    app.busy_timer = g_timeout_add(350, move_late, NULL);
+    char *text = g_strdup_printf("fos.jump('%s', %d, %d)", direction == 'l' ? "left" : direction == 'r' ? "right" : direction == 'u' ? "up" : "down", (int)app.x, (int)app.y);
+    webkit_web_view_evaluate_javascript(app.web, text, -1, WORLD, NULL, NULL, move_done, NULL);
+    g_free(text);
+}
+
 static char *quoted(const char *text) {
     GString *out = g_string_new("\"");
     for (const char *at = text; *at; ++at) {
@@ -250,6 +300,7 @@ static void on_load(WebKitWebView *web, WebKitLoadEvent event) {
         tell("film", "none");
         tell("page", NULL);
         app.page_full = false;
+        app.waiting = 0;
     }
     state_changed();
     on_progress();
@@ -294,6 +345,24 @@ static bool same_site(const char *one, const char *two) {
 
 static bool address_allowed(const char *uri) {
     return uri && (g_str_has_prefix(uri, "https://") || g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "about:") || g_str_has_prefix(uri, "blob:"));
+}
+
+/*
+ * YouTube has two sets of pages. The large ones keep this device busy for half a minute, the light ones show the film
+ * after a few seconds and have larger pictures. YouTube lets the address choose, so nothing has to be pretended.
+ */
+static char *light_address(const char *uri) {
+    GUri *parsed = uri ? g_uri_parse(uri, SOUP_HTTP_URI_FLAGS, NULL) : NULL;
+    char *light = NULL;
+    const char *host = parsed ? g_uri_get_host(parsed) : NULL, *path = parsed ? g_uri_get_path(parsed) : "", *query = parsed ? g_uri_get_query(parsed) : NULL;
+    if (host && (!g_ascii_strcasecmp(host, "www.youtube.com") || !g_ascii_strcasecmp(host, "youtube.com"))) {
+        static const char *const pages[] = {"/watch", "/results", "/shorts", "/playlist", "/channel/", "/feed/", "/live/", "/c/", "/user/", "/@"};
+        bool page = !*path || !strcmp(path, "/");
+        for (size_t i = 0; i < G_N_ELEMENTS(pages); ++i) page |= g_str_has_prefix(path, pages[i]);
+        if (page) light = g_strdup_printf("https://m.youtube.com%s?%s%spersist_app=1&app=m", *path ? path : "/", query ? query : "", query && *query ? "&" : "");
+    }
+    if (parsed) g_uri_unref(parsed);
+    return light;
 }
 
 /* There is one window. A link of the same site opens in it, anything else has to be asked for. */
@@ -341,6 +410,16 @@ static gboolean on_policy(WebKitWebView *web, WebKitPolicyDecision *decision, We
         webkit_policy_decision_ignore(decision);
         return TRUE;
     }
+    char *light = light_address(uri);
+    /* Should YouTube insist on its large pages, it gets its way. */
+    if (light && g_get_monotonic_time() - app.light_at > 5 * G_USEC_PER_SEC) {
+        app.light_at = g_get_monotonic_time();
+        webkit_policy_decision_ignore(decision);
+        webkit_web_view_load_uri(app.web, light);
+        g_free(light);
+        return TRUE;
+    }
+    g_free(light);
     return FALSE;
 }
 
@@ -519,7 +598,7 @@ static void act(const char *text) {
     else if (IS("stop")) webkit_web_view_stop_loading(app.web);
     else if (IS("window")) window_open();
     else if (IS("zoom")) webkit_web_view_set_zoom_level(app.web, CLAMP(atoi(value), 50, 300) / 100.0);
-    else if (IS("jump") && (!strcmp(value, "left") || !strcmp(value, "right") || !strcmp(value, "up") || !strcmp(value, "down"))) script("fos.jump('%s', %d, %d)", value, (int)app.x, (int)app.y);
+    else if (IS("jump") && (!strcmp(value, "left") || !strcmp(value, "right") || !strcmp(value, "up") || !strcmp(value, "down"))) move(*value);
     else if (IS("plain")) script("fos.plain()");
     else if (IS("full") || IS("toggle") || IS("play") || IS("pause") || IS("seek") || IS("to") || IS("sound")) {
         if (IS("full") && atoi(value) == 0) pictures_size(false);
@@ -671,6 +750,14 @@ int main(void) {
         "Promise.resolve({ supported: false, smooth: false, powerEfficient: false }) : decoding.call(this, wanted); }; })();";
     WebKitUserScript *streams = webkit_user_script_new(formats, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
     webkit_user_content_manager_add_script(app.content, streams);
+    /* The light pages of YouTube take the player for that of a phone and start with 360 lines. Once for each film, this makes the choice of its quality menu. */
+    static const char lines[] =
+        "(() => { let chosen = ''; document.addEventListener('playing', () => { const player = document.getElementById('movie_player');"
+        "if (!player || !player.setPlaybackQualityRange || !player.getAvailableQualityLevels || !player.getVideoData) return;"
+        "const film = player.getVideoData().video_id; if (film === chosen) return; chosen = film;"
+        "const level = ['hd720', 'large'].find((name) => player.getAvailableQualityLevels().includes(name)); if (level) player.setPlaybackQualityRange(level, level); }, true); })();";
+    WebKitUserScript *quality = webkit_user_script_new(lines, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, (const char *const[]){"https://m.youtube.com/*", NULL}, NULL);
+    webkit_user_content_manager_add_script(app.content, quality);
     WebKitUserStyleSheet *style = webkit_user_style_sheet_new(page_style,
         WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_STYLE_LEVEL_USER, NULL, NULL);
     webkit_user_content_manager_add_style_sheet(app.content, style);
