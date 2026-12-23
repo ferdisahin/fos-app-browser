@@ -153,7 +153,18 @@ var fos = (() => {
         for (const wait of [60, 160, 320, 640]) setTimeout(settle, wait);
     };
     window.addEventListener('resize', settle);
-    document.addEventListener('scroll', settle, { capture: true, passive: true });
+    /* The frame is hidden while the page moves: to place it again for every picture costs a third of the speed. */
+    let moving = 0;
+    document.addEventListener('scroll', () => {
+        if (!halo || !current) return;
+        if (moving) clearTimeout(moving);
+        else halo.style.setProperty('display', 'none', 'important');
+        moving = setTimeout(() => {
+            moving = 0;
+            halo.style.removeProperty('display');
+            settle();
+        }, 90);
+    }, { capture: true, passive: true });
     const scroller = (x, y, vertical, amount) => {
         for (let node = at(x, y); node && node !== document.documentElement && node !== document.body; node = parentOf(node)) {
             const style = getComputedStyle(node), flow = vertical ? style.overflowY : style.overflowX;

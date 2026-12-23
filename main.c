@@ -82,7 +82,10 @@ static void tell(const char *word, const char *value) {
 
 /* Pictures */
 
-/* The size is in the units of the page. The pictures have the size times the scale, or exactly the size for a film that is too heavy otherwise. */
+/*
+ * The size is in the units of the page, and the pictures of a page have exactly that size: in the full size of the TV the
+ * Pi scrolls with half the pictures and stands still now and then. Only a film in full screen gets the size times the scale.
+ */
 static void pictures_size(bool small) {
     if (app.small == small || app.scale <= 1) return;
     app.small = small;
@@ -296,7 +299,7 @@ static void window_open(void) {
 static void on_load(WebKitWebView *web, WebKitLoadEvent event) {
     (void)web;
     if (event == WEBKIT_LOAD_COMMITTED) {
-        pictures_size(false);
+        pictures_size(true);
         tell("film", "none");
         tell("page", NULL);
         app.page_full = false;
@@ -498,7 +501,7 @@ static void on_message(WebKitUserContentManager *content, JSCValue *value) {
             wpe_view_event(app.view, event);
             wpe_event_unref(event);
         }
-        if (strcmp(text, "film none") == 0) pictures_size(false);
+        if (strcmp(text, "film none") == 0) pictures_size(true);
         tell(text, NULL);
     }
     g_free(text);
@@ -508,6 +511,7 @@ static void on_message(WebKitUserContentManager *content, JSCValue *value) {
 static gboolean on_full(WebKitWebView *web) {
     (void)web;
     app.page_full = true;
+    pictures_size(false);
     tell("full", "1");
     return FALSE;
 }
@@ -515,6 +519,7 @@ static gboolean on_full(WebKitWebView *web) {
 static gboolean on_unfull(WebKitWebView *web) {
     (void)web;
     app.page_full = false;
+    pictures_size(true);
     tell("full", "0");
     return FALSE;
 }
@@ -530,7 +535,16 @@ static const char *const ad_hosts[] = {
     "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adnxs.com", "adsrvr.org", "taboola.com", "outbrain.com", "criteo.com", "criteo.net", "pubmatic.com",
     "rubiconproject.com", "openx.net", "popads.net", "popcash.net", "propellerads.com", "propellerclick.com", "adsterra.com", "adsterratech.com", "exoclick.com", "exosrv.com",
     "juicyads.com", "trafficjunky.net", "hilltopads.net", "clickadu.com", "onclickads.net", "onclckds.com", "ad-maven.com", "admaven.com", "monetag.com", "mgid.com", "revcontent.com",
-    "adcash.com", "bidvertiser.com", "zedo.com", "yllix.com", "adskeeper.com", "highperformanceformat.com", "effectivegatecpm.com", "profitableratecpm.com", "reklamstore.com", "admatic.com.tr"};
+    "adcash.com", "bidvertiser.com", "zedo.com", "yllix.com", "adskeeper.com", "highperformanceformat.com", "effectivegatecpm.com", "profitableratecpm.com", "reklamstore.com", "admatic.com.tr",
+    "googletagservices.com", "2mdn.net", "adform.net", "smartadserver.com", "teads.tv", "amazon-adsystem.com", "media.net", "casalemedia.com", "indexww.com", "lijit.com", "sharethrough.com",
+    "3lift.com", "triplelift.com", "gumgum.com", "yieldmo.com", "bidswitch.net", "smaato.net", "id5-sync.com", "liadm.com", "crwdcntrl.net", "bluekai.com", "demdex.net", "everesttech.net",
+    "rlcdn.com", "agkn.com", "mathtag.com", "turn.com", "tapad.com", "adhood.com", "virgul.com", "admost.com", "seedtag.com", "connatix.com", "vidoomy.com", "primis.tech", "adtelligent.com"};
+/* Programs that only count and follow the visitors of other sites. They cost a news page up to three seconds. */
+static const char *const tracker_hosts[] = {
+    "googletagmanager.com", "google-analytics.com", "connect.facebook.net", "analytics.tiktok.com", "bat.bing.com", "clarity.ms", "hotjar.com", "mc.yandex.ru", "gemius.pl", "scorecardresearch.com",
+    "chartbeat.com", "chartbeat.net", "quantserve.com", "newrelic.com", "nr-data.net", "segment.com", "segment.io", "mixpanel.com", "amplitude.com", "fullstory.com", "mouseflow.com",
+    "onesignal.com", "pushwoosh.com", "useinsider.com", "visilabs.net", "visilabs.com", "euromsg.com", "dengage.com", "netmera-web.com", "segmentify.com", "relateddigital.com", "cxense.com",
+    "ads-twitter.com", "snap.licdn.com", "permutive.com", "krxd.net", "optimizely.com", "branch.io", "adjust.com", "appsflyer.com"};
 
 static void filter_saved(GObject *object, GAsyncResult *result, gpointer data) {
     WebKitUserContentFilter *filter = webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(object), result, NULL);
@@ -552,9 +566,11 @@ static void rules_load(const char *folder) {
     app.store = webkit_user_content_filter_store_new(path);
     g_free(path);
     GString *ads = g_string_new("[");
-    for (size_t i = 0; i < G_N_ELEMENTS(ad_hosts); ++i) {
-        char **parts = g_strsplit(ad_hosts[i], ".", -1), *host = g_strjoinv("\\\\.", parts);
-        g_string_append_printf(ads, "%s{\"trigger\":{\"url-filter\":\"^https?://([^/]*\\\\.)?%s[:/]\"},\"action\":{\"type\":\"block\"}}", i ? "," : "", host);
+    for (size_t i = 0; i < G_N_ELEMENTS(ad_hosts) + G_N_ELEMENTS(tracker_hosts); ++i) {
+        bool tracker = i >= G_N_ELEMENTS(ad_hosts);
+        char **parts = g_strsplit(tracker ? tracker_hosts[i - G_N_ELEMENTS(ad_hosts)] : ad_hosts[i], ".", -1), *host = g_strjoinv("\\\\.", parts);
+        g_string_append_printf(ads, "%s{\"trigger\":{\"url-filter\":\"^https?://([^/]*\\\\.)?%s[:/]\"%s},\"action\":{\"type\":\"block\"}}", i ? "," : "", host,
+                               tracker ? ",\"load-type\":[\"third-party\"]" : "");
         g_free(host);
         g_strfreev(parts);
     }
@@ -601,7 +617,7 @@ static void act(const char *text) {
     else if (IS("jump") && (!strcmp(value, "left") || !strcmp(value, "right") || !strcmp(value, "up") || !strcmp(value, "down"))) move(*value);
     else if (IS("plain")) script("fos.plain()");
     else if (IS("full") || IS("toggle") || IS("play") || IS("pause") || IS("seek") || IS("to") || IS("sound")) {
-        if (IS("full") && atoi(value) == 0) pictures_size(false);
+        if (IS("full") && atoi(value) == 0) pictures_size(true);
         if (IS("full") && atoi(value) == 0 && app.page_full) key(WPE_KEY_Escape, 9);
         script("fos.act('%.*s', %d)", (int)length, text, atoi(value));
     } else if (IS("ads")) {
@@ -789,7 +805,8 @@ int main(void) {
     WPEToplevel *window = wpe_view_get_toplevel(app.view);
     app.scale = CLAMP(hello.c, 50, 400) / 100.0;
     wpe_toplevel_resize(window, (int)(hello.a / app.scale + 0.5), (int)(hello.b / app.scale + 0.5));
-    wpe_toplevel_scale_changed(window, app.scale);
+    app.small = true;
+    wpe_toplevel_scale_changed(window, 1);
     wpe_view_map(app.view);
     wpe_view_focus_in(app.view);
     app.loop = g_main_loop_new(NULL, FALSE);

@@ -4,7 +4,8 @@ A web browser made for the remote control, with films in mind. It draws pages wi
 
 - The arrow keys move from link to link, also through frames and the hidden trees of web components. OK opens. A pointer is there for pages that need one.
 - A film fills the screen as soon as it is started. OK pauses, left and right seek, Back returns to the page.
-- Windows that a page opens by itself stay closed. The menu can still open the last one. Known networks for ads are blocked, which can be switched off.
+- Windows that a page opens by itself stay closed. The menu can still open the last one. Known networks for ads and programs that follow visitors are blocked, which makes many pages faster and can be switched off.
+- Pages are drawn in 1280x720, because the Pi 4 scrolls them about twice as smoothly as in 1920x1080. A film in full screen gets the full 1920x1080.
 - YouTube opens in its light pages (`m.youtube.com`), chosen through the address, because the desktop ones keep a Raspberry Pi 4 busy for half a minute.
 - H.264 is decoded by the hardware, and pages are asked to send it. Live streams (HLS) play as well.
 - Services with copy protection (Netflix, Disney+ and others) do not play: they need Widevine, which is not part of this browser.
